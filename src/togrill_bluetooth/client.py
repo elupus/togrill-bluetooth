@@ -71,7 +71,7 @@ class Client:
             await client._start_notify()
         except Exception:
             await bleak_client.disconnect()
-            pass
+            raise
         return client
 
     async def disconnect(self) -> None:
