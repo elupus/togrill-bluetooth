@@ -376,6 +376,34 @@ class PacketA5Notify(PacketNotify):
 
 
 @dataclass
+class PacketA5Write(PacketWrite):
+    """Acknowledge/silence active alarms.
+
+    Observed as a single global command (``55 AA 00 02 A5 05``) that silences a
+    ringing buzzer for both temperature and timer alarms.
+    """
+
+    type: ClassVar[int] = 0xA5
+    message: int = 5
+
+    @classmethod
+    def decode(cls, data: bytes) -> Self:
+        if len(data) < 2:
+            raise DecodeError("Packet too short")
+        if data[0] != cls.type:
+            raise DecodeError("Failed to parse packet")
+        return cls(message=data[1])
+
+    def encode(self) -> bytes:
+        return bytes(
+            [
+                self.type,
+                self.message,
+            ]
+        )
+
+
+@dataclass
 class PacketA6Write(PacketWrite):
     """Set alarm behaviour."""
 

@@ -8,6 +8,7 @@ from togrill_bluetooth.packets import (
     Packet,
     PacketA0Notify,
     PacketA1Notify,
+    PacketA5Write,
     PacketA6Write,
     PacketA7Write,
     PacketA8Notify,
@@ -117,6 +118,10 @@ def test_decode_packet(data: str, result: Packet):
         (
             PacketA303Write(probe=1, grill_type=5),
             "a3 01 03 0005 0000",
+        ),
+        (
+            PacketA5Write(),
+            "a505",
         ),
     ],
 )
