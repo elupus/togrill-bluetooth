@@ -287,3 +287,51 @@ def test_jump_resets_history():
     assert estimator.estimate(60.0) is not None
     estimator.add(at(1201), 60.0)
     assert estimator.estimate(90.0) is None
+
+
+def load_history(path):
+    """Load a Home Assistant history CSV export of a temperature sensor."""
+    import csv
+
+    with open(path) as file:
+        return [
+            (
+                datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00")),
+                None if row["state"] in ("unavailable", "unknown") else float(row["state"]),
+            )
+            for row in csv.DictReader(file)
+        ]
+
+
+@pytest.mark.parametrize(
+    "path,target",
+    [
+        # Pro-05, oven setpoint 125 °C (actual ambient not measured), state
+        # changes only as recorded by Home Assistant. Probe removed at the end.
+        ("cook_pro05_50c.csv", 50.0),
+    ],
+)
+def test_recorded_cook(path, target):
+    """Regression guard on a real cook, error limits per time left until done."""
+    from pathlib import Path
+
+    samples = load_history(Path(__file__).parent / "data" / path)
+    actual = next(ts for ts, temperature in samples if temperature and temperature >= target)
+
+    # (minutes left, max error in minutes)
+    limits = [(5, 0.5), (10, 1.0), (20, 5.0), (30, 10.0), (40, 8.0)]
+    estimator = TemperatureEstimator()
+    for ts, temperature in samples:
+        estimator.add(ts, temperature)
+        if ts >= actual:
+            continue
+        estimate = estimator.estimate(target)
+        left = (actual - ts) / timedelta(minutes=1)
+        limit = next((limit for minutes, limit in limits if left <= minutes), None)
+        if limit is None:
+            continue
+        assert estimate is not None and estimate.done is not None
+        error = (estimate.done - actual) / timedelta(minutes=1)
+        assert abs(error) <= limit, f"{left:.1f} min left: error {error:+.1f} min"
+        if left <= 10:
+            assert 60 <= estimate.ambient <= 125
