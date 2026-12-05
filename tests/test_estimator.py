@@ -1,0 +1,337 @@
+import math
+import random
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from togrill_bluetooth.estimator import (  # noqa: E402
+    Phase,
+    TemperatureEstimator,
+    TimeBinner,
+    newton_fit,
+    newton_rate_constant,
+    newton_time_to,
+)
+
+BASE = datetime(2026, 12, 5, 17, 45, tzinfo=UTC)
+
+
+def at(seconds: float) -> datetime:
+    return BASE + timedelta(seconds=seconds)
+
+
+def two_node(ambient: float, start: float, seconds: float, dt: float = 1.0):
+    """Simulate a probe core heated through a surface layer.
+
+    Gives an initial warm-up with increasing rate, followed by
+    a Newton like heating curve.
+    """
+    surface = core = start
+    t = 0.0
+    while t < seconds:
+        yield t, core
+        surface += dt * (0.06 / 60 * (ambient - surface) - 0.036 / 60 * (surface - core))
+        core += dt * (0.012 / 60 * (surface - core))
+        t += dt
+
+
+def feed(estimator, samples, ambient=None, seed=0):
+    """Feed quantized samples with jittered interval and return last time."""
+    rnd = random.Random(seed)
+    next_time = 0.0
+    last = 0.0
+    for t, temperature in samples:
+        if t < next_time:
+            continue
+        next_time = t + rnd.uniform(0.5, 4.0)
+        estimator.add(at(t), round(temperature + rnd.gauss(0, 0.03), 1), ambient)
+        last = t
+    return last
+
+
+def test_time_binner_mean_and_horizon():
+    binner = TimeBinner(width=10, horizon=60)
+    for t in range(0, 100):
+        binner.add(t, float(t))
+    time, mean, count = binner.window(1000)
+    # Bins older than horizon dropped, means of 0..9, 10..19, ...
+    np.testing.assert_array_equal(time, [40, 50, 60, 70, 80, 90])
+    np.testing.assert_allclose(mean, time + 4.5)
+    np.testing.assert_array_equal(count, 10)
+    assert binner.last_mean == pytest.approx(94.5)
+
+
+def test_time_binner_window():
+    binner = TimeBinner(width=10, horizon=600)
+    for t in range(0, 100):
+        binner.add(t, 1.0)
+    time, _, _ = binner.window(30)
+    np.testing.assert_array_equal(time, [60, 70, 80, 90])
+
+
+def test_time_binner_empty():
+    binner = TimeBinner(width=10, horizon=60)
+    assert len(binner) == 0
+    assert all(len(a) == 0 for a in binner.window(60))
+
+
+def test_newton_functions_roundtrip():
+    k, ambient, start = 0.02, 150.0, 20.0
+
+    def temperature(t):
+        return ambient - (ambient - start) * math.exp(-k * t)
+
+    t = 30.0
+    temp = temperature(t)
+    rate = k * (ambient - temp)
+    acceleration = -k * rate
+
+    assert newton_rate_constant(rate, temp, ambient) == pytest.approx(k)
+    assert newton_fit(rate, acceleration, temp) == pytest.approx((k, ambient))
+    assert newton_time_to(temp, temperature(50.0), ambient, k) == pytest.approx(20.0)
+    assert newton_time_to(temp, ambient + 1, ambient, k) is None
+
+
+def test_not_enough_data():
+    estimator = TemperatureEstimator()
+    assert estimator.estimate(50.0) is None
+    estimator.add(at(0.0), 10.0)
+    estimator.add(at(1.0), 10.1)
+    assert estimator.estimate(50.0) is None
+
+
+@pytest.mark.parametrize("ambient", [None, 160.0])
+def test_newton_curve(ambient):
+    """Pure Newton heating, estimate should match analytic solution."""
+    k = 0.01  # 1/min
+    amb, start, target = 160.0, 20.0, 60.0
+
+    def temperature(t):
+        return amb - (amb - start) * math.exp(-k * t / 60)
+
+    true_done = math.log((amb - start) / (amb - target)) / k * 60
+    now = true_done - 15 * 60
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, temperature(t)) for t in range(int(now) + 1)), ambient)
+
+    estimate = estimator.estimate(target)
+    assert estimate.phase == Phase.HEATING
+    assert estimate.remaining.total_seconds() == pytest.approx(15 * 60, rel=0.1)
+    assert estimate.ambient == pytest.approx(amb, rel=0.4)
+
+
+@pytest.mark.parametrize("ambient", [None, 160.0])
+def test_two_node(ambient):
+    target = 60.0
+    samples = list(two_node(160.0, 8.0, 3 * 3600))
+    true_done = next(t for t, temperature in samples if temperature >= target)
+
+    for left in (30, 20, 10, 5):
+        now = true_done - left * 60
+        estimator = TemperatureEstimator()
+        feed(estimator, (s for s in samples if s[0] <= now), ambient)
+        estimate = estimator.estimate(target)
+        assert estimate.phase in (Phase.WARMING_UP, Phase.HEATING)
+        assert estimate.remaining.total_seconds() == pytest.approx(left * 60, rel=0.1, abs=60)
+
+
+def test_warming_up_phase():
+    """Early in the cook the rate is still increasing."""
+    estimator = TemperatureEstimator()
+    feed(estimator, (s for s in two_node(160.0, 8.0, 3 * 3600) if s[0] <= 15 * 60))
+    estimate = estimator.estimate(60.0)
+    assert estimate.phase == Phase.WARMING_UP
+    assert estimate.remaining is not None
+
+
+def test_done():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 40 + t / 60) for t in range(0, 1200)))
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.DONE
+    assert estimate.remaining == timedelta(0)
+
+
+def test_no_target():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
+    estimate = estimator.estimate(None)
+    assert estimate.remaining is None
+    assert estimate.rate == pytest.approx(1.0, rel=0.05)
+
+
+def test_stall():
+    """Rate drops to near zero after a period of heating."""
+
+    def temperature(t):
+        if t < 1800:
+            return 40 + t / 60
+        return 70 + 0.002 * (t - 1800) / 60
+
+    estimator = TemperatureEstimator()
+    for t in range(0, 1800, 10):
+        estimator.add(at(t), temperature(t))
+        estimator.estimate(90.0)
+    for t in range(1800, 3000, 10):
+        estimator.add(at(t), temperature(t))
+
+    estimate = estimator.estimate(90.0)
+    assert estimate.phase == Phase.STALL
+    assert estimate.remaining is None
+
+
+def test_cold_not_rising():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 5.0) for t in range(0, 1200)))
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.remaining is None
+
+
+def test_reset_on_disconnect():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
+    assert estimator.estimate(50.0) is not None
+    estimator.add(at(1201), None)
+    assert estimator.estimate(50.0) is None
+
+
+def test_reset_on_gap():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
+    estimator.add(at(1200 + 3600), 50.0)
+    assert estimator.estimate(60.0) is None
+
+
+def test_sample_rate_independent():
+    """Same curve sampled at very different rates gives same estimate."""
+    results = []
+    for step in (1, 15):
+        estimator = TemperatureEstimator()
+        for t in range(0, 1800, step):
+            estimator.add(at(t), round(20 + t / 60, 1))
+        results.append(estimator.estimate(50.0).remaining.total_seconds())
+    assert results[0] == pytest.approx(results[1], abs=30)
+
+
+def test_done_timestamp():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
+    estimate = estimator.estimate(50.0)
+    last = max(t for t in range(0, 1200) if estimator._last_timestamp == at(t))
+    assert estimate.done == at(last) + estimate.remaining
+    assert abs(estimate.done - at(1200 + 10 * 60)) < timedelta(seconds=60)
+
+
+def test_idle_probe():
+    """Probe lying on the bench, not inserted in anything."""
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 21.0) for t in range(0, 3600)))
+    estimate = estimator.estimate(60.0)
+    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.remaining is None
+    assert estimate.done is None
+
+
+def heated_then(after, seconds=3600):
+    """Heat at 1 °C/min for 20 min, then follow `after`."""
+    for t in range(0, seconds, 2):
+        yield t, 20 + t / 60 if t < 1200 else after(t - 1200)
+
+
+def run(estimator, samples, target=90.0):
+    estimate = None
+    for t, temperature in samples:
+        estimator.add(at(t), temperature)
+        estimate = estimator.estimate(target)
+    return estimate
+
+
+def test_removed_probe_is_cooling():
+    """Probe pulled out of the food cools towards room temperature."""
+    estimator = TemperatureEstimator()
+    estimate = run(
+        estimator,
+        heated_then(lambda t: 21 + 19 * math.exp(-t / 600), seconds=1200 + 900),
+    )
+    assert estimate.phase == Phase.COOLING
+    assert estimate.remaining is None
+
+
+def test_removed_probe_settles():
+    """Once settled at room temperature it is neither stall nor cooling."""
+    estimator = TemperatureEstimator()
+    estimate = run(
+        estimator,
+        heated_then(lambda t: 21 + 19 * math.exp(-t / 300), seconds=3 * 3600),
+    )
+    assert estimate.phase == Phase.UNKNOWN
+
+
+def test_moved_probe_no_false_stall():
+    """Probe moved from hot food to a new, slowly heating, piece."""
+    estimator = TemperatureEstimator()
+    estimate = run(
+        estimator,
+        heated_then(lambda t: 30 + 0.5 * t / 60, seconds=1200 + 1800),
+    )
+    assert estimate.phase in (Phase.WARMING_UP, Phase.HEATING)
+    assert estimate.remaining is not None
+
+
+def test_jump_resets_history():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
+    assert estimator.estimate(60.0) is not None
+    estimator.add(at(1201), 60.0)
+    assert estimator.estimate(90.0) is None
+
+
+def load_history(path):
+    """Load a Home Assistant history CSV export of a temperature sensor."""
+    import csv
+
+    with open(path) as file:
+        return [
+            (
+                datetime.fromisoformat(row["last_changed"].replace("Z", "+00:00")),
+                None if row["state"] in ("unavailable", "unknown") else float(row["state"]),
+            )
+            for row in csv.DictReader(file)
+        ]
+
+
+@pytest.mark.parametrize(
+    "path,target",
+    [
+        # Pro-05, oven setpoint 125 °C (actual ambient not measured), state
+        # changes only as recorded by Home Assistant. Probe removed at the end.
+        ("cook_pro05_50c.csv", 50.0),
+    ],
+)
+def test_recorded_cook(path, target):
+    """Regression guard on a real cook, error limits per time left until done."""
+    from pathlib import Path
+
+    samples = load_history(Path(__file__).parent / "data" / path)
+    actual = next(ts for ts, temperature in samples if temperature and temperature >= target)
+
+    # (minutes left, max error in minutes)
+    limits = [(5, 0.5), (10, 1.0), (20, 5.0), (30, 10.0), (40, 8.0)]
+    estimator = TemperatureEstimator()
+    for ts, temperature in samples:
+        estimator.add(ts, temperature)
+        if ts >= actual:
+            continue
+        estimate = estimator.estimate(target)
+        left = (actual - ts) / timedelta(minutes=1)
+        limit = next((limit for minutes, limit in limits if left <= minutes), None)
+        if limit is None:
+            continue
+        assert estimate is not None and estimate.done is not None
+        error = (estimate.done - actual) / timedelta(minutes=1)
+        assert abs(error) <= limit, f"{left:.1f} min left: error {error:+.1f} min"
+        if left <= 10:
+            assert 60 <= estimate.ambient <= 125

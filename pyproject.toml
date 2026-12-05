@@ -64,6 +64,9 @@ cli = [
     "anyio>=4.9.0",
     "asyncclick>=8.1.8",
 ]
+estimator = [
+    "numpy>=1.26.0",
+]
 
 
 # ---- Build system ----

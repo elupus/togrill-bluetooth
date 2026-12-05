@@ -46,3 +46,35 @@ It's main target use is for integration into Home Assistant integrations.
 - `togrill-bluetooth connect AA:BB:CC:DD:EE:FF range 1 50.0 80.0`
 - `togrill-bluetooth connect AA:BB:CC:DD:EE:FF target 1 65.0`
 - `togrill-bluetooth connect AA:BB:CC:DD:EE:FF wait`
+
+## Estimating time to target
+
+`TemperatureEstimator` predicts when a probe will reach its target temperature.
+Feed it raw samples as they arrive, at any rate; it buckets, smooths and fits
+the data internally using Newton's law of heating, with a linear fallback while
+the probe is still warming up.
+
+The estimator requires numpy, which is an optional dependency:
+
+```
+pip install togrill-bluetooth[estimator]
+```
+
+```python
+from togrill_bluetooth.estimator import Phase, TemperatureEstimator
+
+estimator = TemperatureEstimator()
+
+# on every temperature notification
+estimator.add(timestamp, temperature, ambient=ambient_or_none)
+
+if (estimate := estimator.estimate(target)) is not None:
+    estimate.phase      # unknown, warming_up, heating, stall, done
+    estimate.remaining  # timedelta, or None if it can not be estimated
+    estimate.done       # datetime when target is expected, timestamp + remaining
+    estimate.rate       # filtered °C/min
+    estimate.ambient    # measured or estimated ambient temperature
+```
+
+Passing `None` as temperature (probe disconnected) or a long gap between samples
+resets the history.
