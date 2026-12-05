@@ -4,7 +4,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from togrill_bluetooth.estimator import Phase, TemperatureEstimator, _polyfit
+np = pytest.importorskip("numpy")
+
+from togrill_bluetooth.estimator import (  # noqa: E402
+    Phase,
+    TemperatureEstimator,
+    TimeBinner,
+    newton_fit,
+    newton_rate_constant,
+    newton_time_to,
+)
 
 BASE = datetime(2026, 12, 5, 17, 45, tzinfo=UTC)
 
@@ -42,16 +51,47 @@ def feed(estimator, samples, ambient=None, seed=0):
     return last
 
 
-def test_polyfit_exact():
-    points = [(x, 1.0 + 2.0 * x - 0.5 * x * x, 1.0) for x in range(-5, 1)]
-    a, b, c = _polyfit(points, 2)
-    assert a == pytest.approx(1.0)
-    assert b == pytest.approx(2.0)
-    assert c == pytest.approx(-0.5)
+def test_time_binner_mean_and_horizon():
+    binner = TimeBinner(width=10, horizon=60)
+    for t in range(0, 100):
+        binner.add(t, float(t))
+    time, mean, count = binner.window(1000)
+    # Bins older than horizon dropped, means of 0..9, 10..19, ...
+    np.testing.assert_array_equal(time, [40, 50, 60, 70, 80, 90])
+    np.testing.assert_allclose(mean, time + 4.5)
+    np.testing.assert_array_equal(count, 10)
+    assert binner.last_mean == pytest.approx(94.5)
 
 
-def test_polyfit_too_few_points():
-    assert _polyfit([(0.0, 1.0, 1.0), (1.0, 2.0, 1.0)], 2) is None
+def test_time_binner_window():
+    binner = TimeBinner(width=10, horizon=600)
+    for t in range(0, 100):
+        binner.add(t, 1.0)
+    time, _, _ = binner.window(30)
+    np.testing.assert_array_equal(time, [60, 70, 80, 90])
+
+
+def test_time_binner_empty():
+    binner = TimeBinner(width=10, horizon=60)
+    assert len(binner) == 0
+    assert all(len(a) == 0 for a in binner.window(60))
+
+
+def test_newton_functions_roundtrip():
+    k, ambient, start = 0.02, 150.0, 20.0
+
+    def temperature(t):
+        return ambient - (ambient - start) * math.exp(-k * t)
+
+    t = 30.0
+    temp = temperature(t)
+    rate = k * (ambient - temp)
+    acceleration = -k * rate
+
+    assert newton_rate_constant(rate, temp, ambient) == pytest.approx(k)
+    assert newton_fit(rate, acceleration, temp) == pytest.approx((k, ambient))
+    assert newton_time_to(temp, temperature(50.0), ambient, k) == pytest.approx(20.0)
+    assert newton_time_to(temp, ambient + 1, ambient, k) is None
 
 
 def test_not_enough_data():

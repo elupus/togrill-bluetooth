@@ -54,6 +54,12 @@ Feed it raw samples as they arrive, at any rate; it buckets, smooths and fits
 the data internally using Newton's law of heating, with a linear fallback while
 the probe is still warming up.
 
+The estimator requires numpy, which is an optional dependency:
+
+```
+pip install togrill-bluetooth[estimator]
+```
+
 ```python
 from togrill_bluetooth.estimator import Phase, TemperatureEstimator
 

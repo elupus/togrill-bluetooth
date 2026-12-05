@@ -3,12 +3,17 @@
 Feed raw samples with their timestamp as they arrive with
 :meth:`TemperatureEstimator.add`, at any rate and with any jitter. The estimator does its own filtering:
 
-* Samples are averaged into fixed time buckets, which removes the dependence
-  on the notification rate and reduces quantization noise (0.1 °C steps).
-* The current rate of change is a weighted linear regression over a short
-  window, so single noisy samples have little effect.
+* Samples are averaged into fixed time bins (:class:`TimeBinner`), which
+  removes the dependence on the notification rate and reduces quantization
+  noise (0.1 °C steps).
+* The current rate of change is a weighted linear regression
+  (``numpy.polynomial.polynomial.polyfit``) over a short window, so single
+  noisy samples have little effect.
 * The acceleration of the curve is a quadratic regression over a longer
   window.
+
+Requires numpy, available with the ``estimator`` extra:
+``pip install togrill-bluetooth[estimator]``.
 
 Resets are automatic: history is cleared when the probe is disconnected
 (temperature None), when samples stop for a while, or when the temperature
@@ -27,6 +32,8 @@ Time left is then::
 
     ln((T_ambient - T) / (T_ambient - T_target)) / k
 
+See :func:`newton_rate_constant`, :func:`newton_fit` and :func:`newton_time_to`.
+
 During the initial warm-up, while heat is still penetrating to the core, the
 rate is increasing and the model does not apply. A linear extrapolation is
 used in that phase, as well as whenever the model can not be fitted.
@@ -39,6 +46,15 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+
+try:
+    import numpy as np
+    from numpy.polynomial import polynomial as poly
+except ImportError as err:  # pragma: no cover
+    raise ImportError(
+        "togrill_bluetooth.estimator requires numpy, "
+        "install with: pip install togrill-bluetooth[estimator]"
+    ) from err
 
 
 class Phase(StrEnum):
@@ -84,59 +100,91 @@ class Estimate:
     """Measured, or estimated, ambient temperature (°C)."""
 
 
-def _polyfit(points: list[tuple[float, float, float]], degree: int) -> list[float] | None:
-    """Weighted least squares polynomial fit of (x, y, weight) points.
+def newton_rate_constant(rate: float, temperature: float, ambient: float) -> float:
+    """Heating constant k from Newton's law of heating, given a known ambient.
 
-    Returns coefficients lowest order first, None if the system is singular.
+    ``dT/dt = k * (T_ambient - T)``, so ``k = rate / (ambient - temperature)``.
     """
-    size = degree + 1
-    if len(points) < size + 1:
+    return rate / (ambient - temperature)
+
+
+def newton_fit(rate: float, acceleration: float, temperature: float) -> tuple[float, float]:
+    """Heating constant k and ambient temperature from rate and acceleration.
+
+    Newton's law of heating gives ``d²T/dt² = -k * dT/dt``, so
+    ``k = -acceleration / rate`` and ``ambient = temperature + rate / k``.
+    Only meaningful for a positive rate and negative acceleration.
+    """
+    k = -acceleration / rate
+    return k, temperature + rate / k
+
+
+def newton_time_to(temperature: float, target: float, ambient: float, k: float) -> float | None:
+    """Time until target is reached following Newton's law of heating.
+
+    Inverse of ``T(t) = T_ambient - (T_ambient - T_0) * exp(-k * t)``.
+    Returns None if the target is never reached, the unit is the inverse of k.
+    """
+    if ambient <= target:
         return None
-
-    matrix = [[0.0] * (size + 1) for _ in range(size)]
-    for x, y, w in points:
-        powers = [x**i for i in range(2 * size - 1)]
-        for row in range(size):
-            for col in range(size):
-                matrix[row][col] += w * powers[row + col]
-            matrix[row][size] += w * powers[row] * y
-
-    # Gaussian elimination with partial pivoting
-    for col in range(size):
-        pivot = max(range(col, size), key=lambda row: abs(matrix[row][col]))
-        if abs(matrix[pivot][col]) < 1e-12:
-            return None
-        matrix[col], matrix[pivot] = matrix[pivot], matrix[col]
-        for row in range(col + 1, size):
-            factor = matrix[row][col] / matrix[col][col]
-            for k in range(col, size + 1):
-                matrix[row][k] -= factor * matrix[col][k]
-
-    result = [0.0] * size
-    for row in reversed(range(size)):
-        acc = matrix[row][size] - sum(matrix[row][k] * result[k] for k in range(row + 1, size))
-        result[row] = acc / matrix[row][row]
-    return result
+    return math.log((ambient - temperature) / (ambient - target)) / k
 
 
-@dataclass
-class _Bucket:
-    start: float
-    count: int = 0
-    temperature: float = 0.0
-    ambient: float = 0.0
-    ambient_count: int = 0
+class TimeBinner:
+    """Streaming, time binned, mean over a rolling horizon.
+
+    Streaming equivalent of ``pandas.Series.resample(width).mean()`` limited to
+    the last ``horizon`` seconds. Bins are anchored to the first value added
+    after a gap, not to a fixed grid.
+    """
+
+    def __init__(self, width: float, horizon: float) -> None:
+        self._width = width
+        self._horizon = horizon
+        # [start, count, mean]
+        self._bins: deque[list[float]] = deque()
+
+    def __len__(self) -> int:
+        return len(self._bins)
+
+    def clear(self) -> None:
+        self._bins.clear()
 
     @property
-    def time(self) -> float:
-        return self.start
+    def first(self) -> float:
+        """Start time of the oldest bin."""
+        return self._bins[0][0]
 
-    def add(self, temperature: float, ambient: float | None) -> None:
-        self.count += 1
-        self.temperature += (temperature - self.temperature) / self.count
-        if ambient is not None:
-            self.ambient_count += 1
-            self.ambient += (ambient - self.ambient) / self.ambient_count
+    @property
+    def last(self) -> float:
+        """Start time of the newest bin."""
+        return self._bins[-1][0]
+
+    @property
+    def last_mean(self) -> float:
+        """Mean of the newest bin."""
+        return self._bins[-1][2]
+
+    def add(self, time: float, value: float) -> None:
+        """Add a value at time, in seconds, must not be older than the newest bin."""
+        if not self._bins or time - self._bins[-1][0] >= self._width:
+            self._bins.append([time, 0, 0.0])
+        current = self._bins[-1]
+        current[1] += 1
+        current[2] += (value - current[2]) / current[1]
+
+        horizon = time - self._horizon
+        while self._bins[0][0] < horizon:
+            self._bins.popleft()
+
+    def window(self, duration: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Bins within duration of the newest bin, as (time, mean, count) arrays."""
+        if not self._bins:
+            empty = np.empty(0)
+            return empty, empty, empty
+        data = np.array(self._bins, dtype=float)
+        mask = data[:, 0] >= self._bins[-1][0] - duration
+        return data[mask, 0], data[mask, 2], data[mask, 1]
 
 
 class TemperatureEstimator:
@@ -173,7 +221,6 @@ class TemperatureEstimator:
         :param warmup_fraction: Still warming up while the rate increases more than
             this fraction over the curve window.
         """
-        self._bucket_size = bucket
         self._rate_window = rate_window
         self._curve_window = curve_window
         self._max_gap = max_gap
@@ -182,13 +229,15 @@ class TemperatureEstimator:
         self._ambient_limits = ambient_limits
         self._stall_fraction = stall_fraction
         self._warmup_fraction = warmup_fraction
-        self._buckets: deque[_Bucket] = deque()
+        self._temperatures = TimeBinner(bucket, curve_window)
+        self._ambients = TimeBinner(bucket, rate_window)
         self._peak_rate = 0.0
         self._last_timestamp: datetime | None = None
 
     def reset(self) -> None:
         """Forget all history."""
-        self._buckets.clear()
+        self._temperatures.clear()
+        self._ambients.clear()
         self._peak_rate = 0.0
 
     def add(
@@ -211,72 +260,64 @@ class TemperatureEstimator:
             self.reset()
             return
 
-        if self._buckets:
-            last = self._buckets[-1]
-            if (
-                seconds < last.start
-                or seconds - last.start > self._max_gap
-                or abs(temperature - last.temperature) > self._max_step
-            ):
-                self.reset()
+        bins = self._temperatures
+        if bins and (
+            seconds < bins.last
+            or seconds - bins.last > self._max_gap
+            or abs(temperature - bins.last_mean) > self._max_step
+        ):
+            self.reset()
 
-        if not self._buckets or seconds - self._buckets[-1].start >= self._bucket_size:
-            self._buckets.append(_Bucket(start=seconds))
-        self._buckets[-1].add(temperature, ambient)
+        bins.add(seconds, temperature)
+        if ambient is not None:
+            self._ambients.add(seconds, ambient)
 
-        horizon = seconds - self._curve_window
-        while self._buckets and self._buckets[0].start < horizon:
-            self._buckets.popleft()
+    def _fit(self, window: float, degree: int) -> tuple[np.ndarray, float] | None:
+        """Weighted polynomial fit over window, in minutes relative to newest bin.
 
-    def _points(self, window: float) -> list[tuple[float, float, float]]:
-        """Points as (minutes relative to newest, temperature, weight)."""
-        now = self._buckets[-1].time
-        return [
-            ((bucket.time - now) / 60.0, bucket.temperature, float(bucket.count) ** 0.5)
-            for bucket in self._buckets
-            if now - bucket.time <= window
-        ]
+        Bin means are weighted by sqrt(count), the inverse of their standard error.
+        Returns coefficients, lowest order first, and the weighted center of x.
+        """
+        time, mean, count = self._temperatures.window(window)
+        if len(time) < degree + 2:
+            return None
+        x = (time - self._temperatures.last) / 60.0
+        coef = poly.polyfit(x, mean, degree, w=np.sqrt(count))
+        return coef, float(np.average(x, weights=count))
 
     def _ambient(self) -> float | None:
-        values = [
-            (bucket.ambient, bucket.ambient_count)
-            for bucket in self._buckets
-            if bucket.ambient_count and self._buckets[-1].time - bucket.time <= self._rate_window
-        ]
-        if not values:
+        if not self._ambients or self._ambients.last < self._temperatures.last - self._rate_window:
             return None
-        return sum(v * c for v, c in values) / sum(c for _, c in values)
+        _, mean, count = self._ambients.window(self._rate_window)
+        return float(np.average(mean, weights=count))
 
     def estimate(self, target: float | None) -> Estimate | None:
         """Estimate time until target is reached.
 
         Returns None when there is not enough history yet.
         """
-        if len(self._buckets) < 2:
+        if len(self._temperatures) < 2:
             return None
-        span = self._buckets[-1].time - self._buckets[0].time
+        span = self._temperatures.last - self._temperatures.first
         if span < self._rate_window / 2:
             return None
 
-        rate_points = self._points(self._rate_window)
-        linear = _polyfit(rate_points, 1)
-        if linear is None:
+        if (linear := self._fit(self._rate_window, 1)) is None:
             return None
-        temperature, rate = linear
+        coef, center = linear
+        temperature = float(coef[0])
+        rate = float(poly.polyder(coef)[0])
 
         acceleration: float | None = None
-        if span >= self._curve_window / 2:
-            quadratic = _polyfit(self._points(self._curve_window), 2)
-            if quadratic is not None:
-                acceleration = 2 * quadratic[2]
-                # The linear slope is the rate at the weighted center of the
-                # window, move it forward to now using the acceleration.
-                # Never let the correction flip the sign of the rate, which
-                # happens on strongly curved segments such as fast cooling.
-                center = sum(x * w for x, _, w in rate_points) / sum(w for *_, w in rate_points)
-                corrected = rate - acceleration * center
-                if corrected * rate > 0:
-                    rate = corrected
+        if span >= self._curve_window / 2 and (quadratic := self._fit(self._curve_window, 2)):
+            acceleration = float(poly.polyder(quadratic[0], 2)[0])
+            # The linear slope is the rate at the weighted center of the
+            # window, move it forward to now with a first order Taylor step.
+            # Never let the correction flip the sign of the rate, which
+            # happens on strongly curved segments such as fast cooling.
+            corrected = rate + acceleration * (0.0 - center)
+            if corrected * rate > 0:
+                rate = corrected
 
         ambient = self._ambient()
 
@@ -327,10 +368,9 @@ class TemperatureEstimator:
         # Heating constant (1/min)
         k: float | None = None
         if ambient is not None and ambient > temperature:
-            k = rate / (ambient - temperature)
+            k = newton_rate_constant(rate, temperature, ambient)
         elif acceleration < 0:
-            k = -acceleration / rate
-            ambient = temperature + rate / k
+            k, ambient = newton_fit(rate, acceleration, temperature)
             low, high = self._ambient_limits
             if ambient > high:
                 # Practically linear, curvature not measurable
@@ -339,14 +379,10 @@ class TemperatureEstimator:
             elif ambient < low:
                 # Implausible, clamp to lowest plausible ambient
                 ambient = max(low, temperature + 1.0)
-                k = rate / (ambient - temperature)
+                k = newton_rate_constant(rate, temperature, ambient)
 
         if k is None or ambient is None:
             return result(Phase.HEATING, linear_remaining)
 
-        if ambient <= target:
-            # Will never reach target at current conditions
-            return result(Phase.HEATING, None)
-
-        remaining = math.log((ambient - temperature) / (ambient - target)) / k
-        return result(Phase.HEATING, remaining)
+        # None if it will never reach target at current conditions
+        return result(Phase.HEATING, newton_time_to(temperature, target, ambient, k))
