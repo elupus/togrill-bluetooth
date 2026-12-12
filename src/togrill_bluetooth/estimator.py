@@ -61,6 +61,9 @@ class Phase(StrEnum):
     """Phase of the cook."""
 
     UNKNOWN = "unknown"
+    """Not enough history yet to estimate anything."""
+
+    IDLE = "idle"
     """Temperature is not changing, such as a probe not inserted in anything."""
 
     COOLING = "cooling"
@@ -84,11 +87,11 @@ class Estimate:
     """Result of an estimation."""
 
     phase: Phase
-    temperature: float
-    """Filtered current temperature (°C)."""
+    temperature: float | None
+    """Filtered current temperature (°C), None while phase is unknown."""
 
-    rate: float
-    """Filtered rate of change (°C/min)."""
+    rate: float | None
+    """Filtered rate of change (°C/min), None while phase is unknown."""
 
     remaining: timedelta | None
     """Time left until target is reached, None if it can not be estimated."""
@@ -128,6 +131,16 @@ def newton_time_to(temperature: float, target: float, ambient: float, k: float) 
     if ambient <= target:
         return None
     return math.log((ambient - temperature) / (ambient - target)) / k
+
+
+_UNKNOWN = Estimate(
+    phase=Phase.UNKNOWN,
+    temperature=None,
+    rate=None,
+    remaining=None,
+    done=None,
+    ambient=None,
+)
 
 
 class TimeBinner:
@@ -291,19 +304,19 @@ class TemperatureEstimator:
         _, mean, count = self._ambients.window(self._rate_window)
         return float(np.average(mean, weights=count))
 
-    def estimate(self, target: float | None) -> Estimate | None:
+    def estimate(self, target: float | None) -> Estimate:
         """Estimate time until target is reached.
 
-        Returns None when there is not enough history yet.
+        The phase is unknown, with no values, when there is not enough history yet.
         """
         if len(self._temperatures) < 2:
-            return None
+            return _UNKNOWN
         span = self._temperatures.last - self._temperatures.first
         if span < self._rate_window / 2:
-            return None
+            return _UNKNOWN
 
         if (linear := self._fit(self._rate_window, 1)) is None:
-            return None
+            return _UNKNOWN
         coef, center = linear
         temperature = float(coef[0])
         rate = float(poly.polyder(coef)[0])
@@ -356,7 +369,7 @@ class TemperatureEstimator:
             return result(Phase.STALL)
 
         if rate < self._min_rate:
-            return result(Phase.UNKNOWN)
+            return result(Phase.IDLE)
 
         if target is None:
             return result(Phase.WARMING_UP if warming else Phase.HEATING)

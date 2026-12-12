@@ -96,10 +96,16 @@ def test_newton_functions_roundtrip():
 
 def test_not_enough_data():
     estimator = TemperatureEstimator()
-    assert estimator.estimate(50.0) is None
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.temperature is None
+    assert estimate.rate is None
+    assert estimate.remaining is None
+    assert estimate.done is None
+    assert estimate.ambient is None
     estimator.add(at(0.0), 10.0)
     estimator.add(at(1.0), 10.1)
-    assert estimator.estimate(50.0) is None
+    assert estimator.estimate(50.0).phase == Phase.UNKNOWN
 
 
 @pytest.mark.parametrize("ambient", [None, 160.0])
@@ -186,23 +192,23 @@ def test_cold_not_rising():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 5.0) for t in range(0, 1200)))
     estimate = estimator.estimate(50.0)
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.IDLE
     assert estimate.remaining is None
 
 
 def test_reset_on_disconnect():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
-    assert estimator.estimate(50.0) is not None
+    assert estimator.estimate(50.0).phase != Phase.UNKNOWN
     estimator.add(at(1201), None)
-    assert estimator.estimate(50.0) is None
+    assert estimator.estimate(50.0).phase == Phase.UNKNOWN
 
 
 def test_reset_on_gap():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
     estimator.add(at(1200 + 3600), 50.0)
-    assert estimator.estimate(60.0) is None
+    assert estimator.estimate(60.0).phase == Phase.UNKNOWN
 
 
 def test_sample_rate_independent():
@@ -230,7 +236,7 @@ def test_idle_probe():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 21.0) for t in range(0, 3600)))
     estimate = estimator.estimate(60.0)
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.IDLE
     assert estimate.remaining is None
     assert estimate.done is None
 
@@ -267,7 +273,7 @@ def test_removed_probe_settles():
         estimator,
         heated_then(lambda t: 21 + 19 * math.exp(-t / 300), seconds=3 * 3600),
     )
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.IDLE
 
 
 def test_moved_probe_no_false_stall():
@@ -284,9 +290,9 @@ def test_moved_probe_no_false_stall():
 def test_jump_resets_history():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
-    assert estimator.estimate(60.0) is not None
+    assert estimator.estimate(60.0).phase != Phase.UNKNOWN
     estimator.add(at(1201), 60.0)
-    assert estimator.estimate(90.0) is None
+    assert estimator.estimate(90.0).phase == Phase.UNKNOWN
 
 
 def load_history(path):
@@ -330,7 +336,7 @@ def test_recorded_cook(path, target):
         limit = next((limit for minutes, limit in limits if left <= minutes), None)
         if limit is None:
             continue
-        assert estimate is not None and estimate.done is not None
+        assert estimate.done is not None
         error = (estimate.done - actual) / timedelta(minutes=1)
         assert abs(error) <= limit, f"{left:.1f} min left: error {error:+.1f} min"
         if left <= 10:

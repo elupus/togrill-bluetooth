@@ -68,12 +68,13 @@ estimator = TemperatureEstimator()
 # on every temperature notification
 estimator.add(timestamp, temperature, ambient=ambient_or_none)
 
-if (estimate := estimator.estimate(target)) is not None:
-    estimate.phase      # unknown, warming_up, heating, stall, done
-    estimate.remaining  # timedelta, or None if it can not be estimated
-    estimate.done       # datetime when target is expected, timestamp + remaining
-    estimate.rate       # filtered °C/min
-    estimate.ambient    # measured or estimated ambient temperature
+estimate = estimator.estimate(target)
+estimate.phase          # unknown (not enough history yet), idle, cooling,
+                        # warming_up, heating, stall, done
+estimate.remaining      # timedelta, or None if it can not be estimated
+estimate.done           # datetime when target is expected, timestamp + remaining
+estimate.rate           # filtered °C/min, None while phase is unknown
+estimate.ambient        # measured or estimated ambient temperature
 ```
 
 Passing `None` as temperature (probe disconnected) or a long gap between samples
