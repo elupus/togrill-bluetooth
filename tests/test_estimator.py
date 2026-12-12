@@ -4,9 +4,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from togrill_bluetooth.packets import PacketA1Notify
+
 np = pytest.importorskip("numpy")
 
 from togrill_bluetooth.estimator import (  # noqa: E402
+    DeviceEstimator,
     Phase,
     TemperatureEstimator,
     TimeBinner,
@@ -341,3 +344,58 @@ def test_recorded_cook(path, target):
         assert abs(error) <= limit, f"{left:.1f} min left: error {error:+.1f} min"
         if left <= 10:
             assert 60 <= estimate.ambient <= 125
+
+
+def feed_device(estimator: DeviceEstimator, temperatures) -> None:
+    """Feed packets every 10 s for 20 min, temperatures(t) gives packet values."""
+    for t in range(0, 1200, 10):
+        estimator.add(at(t), PacketA1Notify(temperatures(t)))
+
+
+def test_device_estimator_probes():
+    estimator = DeviceEstimator(probe_count=2, has_ambient=False)
+    feed_device(estimator, lambda t: [20 + t / 60, 21.0])
+
+    estimate = estimator.estimate(1, 50.0)
+    assert estimate.phase == Phase.HEATING
+    assert estimate.rate == pytest.approx(1.0)
+    assert estimate.ambient is None
+    assert estimator.estimate(2, 50.0).phase == Phase.IDLE
+
+
+def test_device_estimator_ambient():
+    """Ambient is reported last and used for all probes."""
+    estimator = DeviceEstimator(probe_count=2, has_ambient=True)
+    feed_device(estimator, lambda t: [20 + t / 60, 30 + t / 60, 125.0])
+
+    for probe in (1, 2):
+        estimate = estimator.estimate(probe, 60.0)
+        assert estimate.phase == Phase.HEATING
+        assert estimate.ambient == pytest.approx(125.0)
+
+
+def test_device_estimator_missing_probe():
+    """Probes missing from the packet, or reported as None, have no estimate."""
+    estimator = DeviceEstimator(probe_count=3, has_ambient=True)
+    feed_device(estimator, lambda t: [20 + t / 60, None, 125.0])
+
+    assert estimator.estimate(1, 50.0).phase == Phase.HEATING
+    assert estimator.estimate(2, 50.0).phase == Phase.UNKNOWN
+    assert estimator.estimate(3, 50.0).phase == Phase.UNKNOWN
+
+
+def test_device_estimator_kwargs_and_reset():
+    estimator = DeviceEstimator(probe_count=1, has_ambient=False, rate_window=60.0)
+    for t in range(0, 40, 10):
+        estimator.add(at(t), PacketA1Notify([20 + t / 60]))
+    # A 60 s rate window needs 30 s of history, the default needs 150 s
+    assert estimator.estimate(1, 50.0).phase != Phase.UNKNOWN
+
+    estimator.reset()
+    assert estimator.estimate(1, 50.0).phase == Phase.UNKNOWN
+
+
+def test_device_estimator_unknown_probe():
+    estimator = DeviceEstimator(probe_count=1, has_ambient=False)
+    with pytest.raises(KeyError):
+        estimator.estimate(2, 50.0)

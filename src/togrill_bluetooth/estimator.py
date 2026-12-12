@@ -46,6 +46,9 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
+
+from .packets import PacketA1Notify
 
 try:
     import numpy as np
@@ -399,3 +402,44 @@ class TemperatureEstimator:
 
         # None if it will never reach target at current conditions
         return result(Phase.HEATING, newton_time_to(temperature, target, ambient, k))
+
+
+class DeviceEstimator:
+    """Estimate time to target for all probes of a device.
+
+    Fed with whole temperature packets, it keeps one
+    :class:`TemperatureEstimator` per probe. Probes are numbered from 1.
+    Devices with an ambient sensor report it last in the packet, it is then
+    used as the ambient temperature for all probes.
+    """
+
+    def __init__(self, probe_count: int, has_ambient: bool, **kwargs: Any) -> None:
+        """Create estimator.
+
+        :param probe_count: Number of probes of the device.
+        :param has_ambient: Device reports an ambient temperature.
+        :param kwargs: Passed on to each :class:`TemperatureEstimator`.
+        """
+        self._has_ambient = has_ambient
+        self._estimators = {
+            probe: TemperatureEstimator(**kwargs) for probe in range(1, probe_count + 1)
+        }
+
+    def reset(self) -> None:
+        """Forget all history."""
+        for estimator in self._estimators.values():
+            estimator.reset()
+
+    def add(self, timestamp: datetime, packet: PacketA1Notify) -> None:
+        """Add a temperature packet received at timestamp."""
+        probes = packet.temperatures
+        ambient = None
+        if self._has_ambient and probes:
+            *probes, ambient = probes
+        for probe, estimator in self._estimators.items():
+            temperature = probes[probe - 1] if probe <= len(probes) else None
+            estimator.add(timestamp, temperature, ambient)
+
+    def estimate(self, probe: int, target: float | None) -> Estimate:
+        """Estimate time until probe reaches target, see :meth:`TemperatureEstimator.estimate`."""
+        return self._estimators[probe].estimate(target)
