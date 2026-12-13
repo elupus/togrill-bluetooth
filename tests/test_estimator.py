@@ -195,7 +195,7 @@ def test_cold_not_rising():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 5.0) for t in range(0, 1200)))
     estimate = estimator.estimate(50.0)
-    assert estimate.phase == Phase.IDLE
+    assert estimate.phase == Phase.STEADY
     assert estimate.remaining is None
 
 
@@ -239,7 +239,7 @@ def test_idle_probe():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 21.0) for t in range(0, 3600)))
     estimate = estimator.estimate(60.0)
-    assert estimate.phase == Phase.IDLE
+    assert estimate.phase == Phase.STEADY
     assert estimate.remaining is None
     assert estimate.done is None
 
@@ -276,7 +276,7 @@ def test_removed_probe_settles():
         estimator,
         heated_then(lambda t: 21 + 19 * math.exp(-t / 300), seconds=3 * 3600),
     )
-    assert estimate.phase == Phase.IDLE
+    assert estimate.phase == Phase.STEADY
 
 
 def test_moved_probe_no_false_stall():
@@ -385,7 +385,7 @@ def test_device_estimator_probes():
     # Last sample at 1190 s is 39.83 °C, rising 1 °C/min
     assert estimate.remaining.total_seconds() == pytest.approx(610, abs=5)
     assert estimate.ambient is None
-    assert estimator.estimate(2).phase == Phase.IDLE
+    assert estimator.estimate(2).phase == Phase.STEADY
     assert estimator.estimate(2).remaining is None
 
 

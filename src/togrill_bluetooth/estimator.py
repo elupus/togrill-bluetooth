@@ -63,7 +63,7 @@ except ImportError as err:  # pragma: no cover
 class Phase(StrEnum):
     """Phase of the cook."""
 
-    IDLE = "idle"
+    STEADY = "steady"
     """Temperature is not changing, such as a probe not inserted in anything."""
 
     COOLING = "cooling"
@@ -359,7 +359,7 @@ class TemperatureEstimator:
             return result(Phase.STALL)
 
         if rate < self._min_rate:
-            return result(Phase.IDLE)
+            return result(Phase.STEADY)
 
         if target is None:
             return result(Phase.WARMING_UP if warming else Phase.HEATING)

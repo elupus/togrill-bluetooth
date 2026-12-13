@@ -69,7 +69,7 @@ estimator = TemperatureEstimator()
 estimator.add(timestamp, temperature, ambient=ambient_or_none)
 
 if (estimate := estimator.estimate(target)) is not None:  # None without history
-    estimate.phase      # idle, cooling, warming_up, heating, stall, done
+    estimate.phase      # steady, cooling, warming_up, heating, stall, done
     estimate.remaining  # timedelta, or None if it can not be estimated
     estimate.done       # datetime when target is expected, timestamp + remaining
     estimate.rate       # filtered °C/min
