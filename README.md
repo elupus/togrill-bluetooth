@@ -68,11 +68,11 @@ estimator = TemperatureEstimator()
 # on every temperature notification
 estimator.add(timestamp, temperature, ambient=ambient_or_none)
 
-if (estimate := estimator.estimate(target)) is not None:  # None without history
-    estimate.phase      # steady, cooling, warming_up, heating, stall, done
+if (estimate := estimator.estimate(target)) is not None:  # None without temperature
+    estimate.phase      # collecting, steady, cooling, warming_up, heating, stall, done
     estimate.remaining  # timedelta, or None if it can not be estimated
     estimate.done       # datetime when target is expected, timestamp + remaining
-    estimate.rate       # filtered °C/min
+    estimate.rate       # filtered °C/min, None without enough history
     estimate.ambient    # measured or estimated ambient temperature
 ```
 
@@ -89,7 +89,7 @@ estimator = DeviceEstimator()
 # on every packet from the device
 estimator.handle(timestamp, packet)
 
-estimate = estimator.estimate(probe=1)  # None until there is enough history
+estimate = estimator.estimate(probe=1)  # None while the probe has no temperature
 ```
 
 Passing `None` as temperature (probe disconnected) or a long gap between samples

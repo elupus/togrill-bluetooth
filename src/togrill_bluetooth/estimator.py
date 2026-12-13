@@ -63,6 +63,9 @@ except ImportError as err:  # pragma: no cover
 class Phase(StrEnum):
     """Phase of the cook."""
 
+    COLLECTING = "collecting"
+    """Too little temperature history for an estimate yet."""
+
     STEADY = "steady"
     """Temperature is not changing, such as a probe not inserted in anything."""
 
@@ -90,8 +93,8 @@ class Estimate:
     temperature: float
     """Filtered current temperature (°C)."""
 
-    rate: float
-    """Filtered rate of change (°C/min)."""
+    rate: float | None
+    """Filtered rate of change (°C/min), None without enough history."""
 
     remaining: timedelta | None
     """Time left until target is reached, None if it can not be estimated."""
@@ -294,19 +297,44 @@ class TemperatureEstimator:
         _, mean, count = self._ambients.window(self._rate_window)
         return float(np.average(mean, weights=count))
 
+    def _collecting(self, target: float | None) -> Estimate:
+        assert self._temperatures
+        temperature = self._temperatures.last_mean
+        if target is not None and temperature >= target:
+            # Already done, no history needed for that
+            return Estimate(
+                phase=Phase.DONE,
+                temperature=temperature,
+                rate=None,
+                remaining=timedelta(0),
+                done=self._last_timestamp,
+                ambient=self._ambient(),
+            )
+        return Estimate(
+            phase=Phase.COLLECTING,
+            temperature=temperature,
+            rate=None,
+            remaining=None,
+            done=None,
+            ambient=self._ambient(),
+        )
+
     def estimate(self, target: float | None) -> Estimate | None:
         """Estimate time until target is reached.
 
-        Returns None when there is not enough history yet.
+        Returns None when there is no current temperature, and an estimate in
+        the :attr:`Phase.COLLECTING` phase while there is too little history.
         """
-        if len(self._temperatures) < 2:
+        if not self._temperatures:
             return None
+        if len(self._temperatures) < 2:
+            return self._collecting(target)
         span = self._temperatures.last - self._temperatures.first
         if span < self._rate_window / 2:
-            return None
+            return self._collecting(target)
 
         if (linear := self._fit(self._rate_window, 1)) is None:
-            return None
+            return self._collecting(target)
         coef, center = linear
         temperature = float(coef[0])
         rate = float(poly.polyder(coef)[0])
