@@ -105,16 +105,10 @@ def test_newton_functions_roundtrip():
 
 def test_not_enough_data():
     estimator = TemperatureEstimator()
-    estimate = estimator.estimate(50.0)
-    assert estimate.phase == Phase.UNKNOWN
-    assert estimate.temperature is None
-    assert estimate.rate is None
-    assert estimate.remaining is None
-    assert estimate.done is None
-    assert estimate.ambient is None
+    assert estimator.estimate(50.0) is None
     estimator.add(at(0.0), 10.0)
     estimator.add(at(1.0), 10.1)
-    assert estimator.estimate(50.0).phase == Phase.UNKNOWN
+    assert estimator.estimate(50.0) is None
 
 
 @pytest.mark.parametrize("ambient", [None, 160.0])
@@ -208,16 +202,16 @@ def test_cold_not_rising():
 def test_reset_on_disconnect():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
-    assert estimator.estimate(50.0).phase != Phase.UNKNOWN
+    assert estimator.estimate(50.0) is not None
     estimator.add(at(1201), None)
-    assert estimator.estimate(50.0).phase == Phase.UNKNOWN
+    assert estimator.estimate(50.0) is None
 
 
 def test_reset_on_gap():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
     estimator.add(at(1200 + 3600), 50.0)
-    assert estimator.estimate(60.0).phase == Phase.UNKNOWN
+    assert estimator.estimate(60.0) is None
 
 
 def test_sample_rate_independent():
@@ -299,9 +293,9 @@ def test_moved_probe_no_false_stall():
 def test_jump_resets_history():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
-    assert estimator.estimate(60.0).phase != Phase.UNKNOWN
+    assert estimator.estimate(60.0) is not None
     estimator.add(at(1201), 60.0)
-    assert estimator.estimate(90.0).phase == Phase.UNKNOWN
+    assert estimator.estimate(90.0) is None
 
 
 def load_history(path):
@@ -405,14 +399,14 @@ def test_device_estimator_ambient():
         estimate = estimator.estimate(probe)
         assert estimate.phase == Phase.HEATING
         assert estimate.ambient == pytest.approx(125.0)
-    assert estimator.estimate(3).phase == Phase.UNKNOWN
+    assert estimator.estimate(3) is None
 
 
 def test_device_estimator_waits_for_status():
     """Temperatures are ignored until the device layout is known."""
     estimator = DeviceEstimator()
     feed_device(estimator, lambda t: [20 + t / 60, 125.0])
-    assert estimator.estimate(1).phase == Phase.UNKNOWN
+    assert estimator.estimate(1) is None
 
     estimator.handle(at(1200), status(probe_count=1, ambient=True))
     for t in range(1200, 2400, 10):
@@ -446,8 +440,8 @@ def test_device_estimator_missing_probe():
     feed_device(estimator, lambda t: [20 + t / 60, None, 125.0])
 
     assert estimator.estimate(1).phase == Phase.HEATING
-    assert estimator.estimate(2).phase == Phase.UNKNOWN
-    assert estimator.estimate(3).phase == Phase.UNKNOWN
+    assert estimator.estimate(2) is None
+    assert estimator.estimate(3) is None
 
 
 def test_device_estimator_status_keeps_history():
@@ -460,7 +454,7 @@ def test_device_estimator_status_keeps_history():
 
     estimator.handle(at(1200), status(probe_count=1, ambient=False))
     assert estimator.estimate(1).phase == Phase.HEATING
-    assert estimator.estimate(2).phase == Phase.UNKNOWN
+    assert estimator.estimate(2) is None
 
 
 def test_device_estimator_kwargs_and_reset():
@@ -469,13 +463,13 @@ def test_device_estimator_kwargs_and_reset():
     for t in range(0, 40, 10):
         estimator.handle(at(t), PacketA1Notify([20 + t / 60]))
     # A 60 s rate window needs 30 s of history, the default needs 150 s
-    assert estimator.estimate(1).phase != Phase.UNKNOWN
+    assert estimator.estimate(1) is not None
 
     estimator.reset()
-    assert estimator.estimate(1).phase == Phase.UNKNOWN
+    assert estimator.estimate(1) is None
 
 
 def test_device_estimator_ignores_other_packets():
     estimator = DeviceEstimator()
     estimator.handle(at(0), PacketA7Write(probe=1, time=timedelta(minutes=1)))
-    assert estimator.estimate(1).phase == Phase.UNKNOWN
+    assert estimator.estimate(1) is None
