@@ -108,7 +108,41 @@ def test_not_enough_data():
     assert estimator.estimate(50.0) is None
     estimator.add(at(0.0), 10.0)
     estimator.add(at(1.0), 10.1)
-    assert estimator.estimate(50.0) is None
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.COLLECTING
+    assert estimate.temperature == pytest.approx(10.05)
+    assert estimate.rate is None
+    assert estimate.remaining is None
+    assert estimate.done is None
+    assert estimate.ambient is None
+
+
+def test_collecting_until_rate_window():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 140)))
+    assert estimator.estimate(50.0).phase == Phase.COLLECTING
+    feed(estimator, ((t, 20 + t / 60) for t in range(140, 160)))
+    assert estimator.estimate(50.0).phase != Phase.COLLECTING
+
+
+def test_done_while_collecting():
+    estimator = TemperatureEstimator()
+    estimator.add(at(0.0), 55.0)
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.DONE
+    assert estimate.rate is None
+    assert estimate.remaining == timedelta(0)
+    assert estimate.done == at(0.0)
+    assert estimator.estimate(60.0).phase == Phase.COLLECTING
+    assert estimator.estimate(None).phase == Phase.COLLECTING
+
+
+def test_collecting_with_ambient():
+    estimator = TemperatureEstimator()
+    estimator.add(at(0.0), 20.0, ambient=125.0)
+    estimate = estimator.estimate(50.0)
+    assert estimate.phase == Phase.COLLECTING
+    assert estimate.ambient == pytest.approx(125.0)
 
 
 @pytest.mark.parametrize("ambient", [None, 160.0])
@@ -211,7 +245,9 @@ def test_reset_on_gap():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
     estimator.add(at(1200 + 3600), 50.0)
-    assert estimator.estimate(60.0) is None
+    estimate = estimator.estimate(60.0)
+    assert estimate.phase == Phase.COLLECTING
+    assert estimate.temperature == pytest.approx(50.0)
 
 
 def test_sample_rate_independent():
@@ -295,7 +331,9 @@ def test_jump_resets_history():
     feed(estimator, ((t, 20 + t / 60) for t in range(0, 1200)))
     assert estimator.estimate(60.0) is not None
     estimator.add(at(1201), 60.0)
-    assert estimator.estimate(90.0) is None
+    estimate = estimator.estimate(90.0)
+    assert estimate.phase == Phase.COLLECTING
+    assert estimate.temperature == pytest.approx(60.0)
 
 
 def load_history(path):
@@ -463,7 +501,7 @@ def test_device_estimator_kwargs_and_reset():
     for t in range(0, 40, 10):
         estimator.handle(at(t), PacketA1Notify([20 + t / 60]))
     # A 60 s rate window needs 30 s of history, the default needs 150 s
-    assert estimator.estimate(1) is not None
+    assert estimator.estimate(1).phase != Phase.COLLECTING
 
     estimator.reset()
     assert estimator.estimate(1) is None
