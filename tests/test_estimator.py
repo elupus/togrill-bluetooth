@@ -4,9 +4,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from togrill_bluetooth.packets import (
+    AlarmType,
+    PacketA0Notify,
+    PacketA1Notify,
+    PacketA7Write,
+    PacketA8Notify,
+)
+
 np = pytest.importorskip("numpy")
 
 from togrill_bluetooth.estimator import (  # noqa: E402
+    DeviceEstimator,
     Phase,
     TemperatureEstimator,
     TimeBinner,
@@ -186,7 +195,7 @@ def test_cold_not_rising():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 5.0) for t in range(0, 1200)))
     estimate = estimator.estimate(50.0)
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.STEADY
     assert estimate.remaining is None
 
 
@@ -230,7 +239,7 @@ def test_idle_probe():
     estimator = TemperatureEstimator()
     feed(estimator, ((t, 21.0) for t in range(0, 3600)))
     estimate = estimator.estimate(60.0)
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.STEADY
     assert estimate.remaining is None
     assert estimate.done is None
 
@@ -267,7 +276,7 @@ def test_removed_probe_settles():
         estimator,
         heated_then(lambda t: 21 + 19 * math.exp(-t / 300), seconds=3 * 3600),
     )
-    assert estimate.phase == Phase.UNKNOWN
+    assert estimate.phase == Phase.STEADY
 
 
 def test_moved_probe_no_false_stall():
@@ -330,8 +339,137 @@ def test_recorded_cook(path, target):
         limit = next((limit for minutes, limit in limits if left <= minutes), None)
         if limit is None:
             continue
-        assert estimate is not None and estimate.done is not None
+        assert estimate.done is not None
         error = (estimate.done - actual) / timedelta(minutes=1)
         assert abs(error) <= limit, f"{left:.1f} min left: error {error:+.1f} min"
         if left <= 10:
             assert 60 <= estimate.ambient <= 125
+
+
+def status(probe_count: int, ambient: bool) -> PacketA0Notify:
+    return PacketA0Notify(
+        battery=100,
+        version_major=1,
+        version_minor=0,
+        function_type=0,
+        probe_count=probe_count,
+        ambient=ambient,
+        alarm_interval=5,
+        alarm_sound=True,
+    )
+
+
+def target(probe: int, temperature: float | None) -> PacketA8Notify:
+    return PacketA8Notify(
+        probe=probe,
+        alarm_type=AlarmType.TEMPERATURE_TARGET if temperature else None,
+        temperature_1=temperature,
+    )
+
+
+def feed_device(estimator: DeviceEstimator, temperatures) -> None:
+    """Feed packets every 10 s for 20 min, temperatures(t) gives packet values."""
+    for t in range(0, 1200, 10):
+        estimator.handle(at(t), PacketA1Notify(temperatures(t)))
+
+
+def test_device_estimator_probes():
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=2, ambient=False))
+    estimator.handle(at(0), target(1, 50.0))
+    feed_device(estimator, lambda t: [20 + t / 60, 21.0])
+
+    estimate = estimator.estimate(1)
+    assert estimate.phase == Phase.HEATING
+    assert estimate.rate == pytest.approx(1.0)
+    # Last sample at 1190 s is 39.83 °C, rising 1 °C/min
+    assert estimate.remaining.total_seconds() == pytest.approx(610, abs=5)
+    assert estimate.ambient is None
+    assert estimator.estimate(2).phase == Phase.STEADY
+    assert estimator.estimate(2).remaining is None
+
+
+def test_device_estimator_ambient():
+    """Ambient is reported last and used for all probes."""
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=2, ambient=True))
+    feed_device(estimator, lambda t: [20 + t / 60, 30 + t / 60, 125.0])
+
+    for probe in (1, 2):
+        estimate = estimator.estimate(probe)
+        assert estimate.phase == Phase.HEATING
+        assert estimate.ambient == pytest.approx(125.0)
+    assert estimator.estimate(3) is None
+
+
+def test_device_estimator_waits_for_status():
+    """Temperatures are ignored until the device layout is known."""
+    estimator = DeviceEstimator()
+    feed_device(estimator, lambda t: [20 + t / 60, 125.0])
+    assert estimator.estimate(1) is None
+
+    estimator.handle(at(1200), status(probe_count=1, ambient=True))
+    for t in range(1200, 2400, 10):
+        estimator.handle(at(t), PacketA1Notify([20 + t / 60, 125.0]))
+    assert estimator.estimate(1).phase == Phase.HEATING
+    assert estimator.estimate(1).ambient == pytest.approx(125.0)
+
+
+def test_device_estimator_target_change():
+    """Estimate follows target changes without new temperatures."""
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=1, ambient=False))
+    feed_device(estimator, lambda t: [20 + t / 60])
+    assert estimator.estimate(1).remaining is None
+
+    estimator.handle(at(1200), target(1, 50.0))
+    remaining = estimator.estimate(1).remaining
+    assert remaining is not None
+
+    estimator.handle(at(1200), target(1, 60.0))
+    assert estimator.estimate(1).remaining > remaining
+
+    estimator.handle(at(1200), target(1, None))
+    assert estimator.estimate(1).remaining is None
+
+
+def test_device_estimator_missing_probe():
+    """Probes missing from the packet, or reported as None, have no estimate."""
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=3, ambient=True))
+    feed_device(estimator, lambda t: [20 + t / 60, None, 125.0])
+
+    assert estimator.estimate(1).phase == Phase.HEATING
+    assert estimator.estimate(2) is None
+    assert estimator.estimate(3) is None
+
+
+def test_device_estimator_status_keeps_history():
+    """Repeated status packets, as on reconnect, keep the history."""
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=2, ambient=False))
+    feed_device(estimator, lambda t: [20 + t / 60, 20 + t / 60])
+    estimator.handle(at(1200), status(probe_count=2, ambient=False))
+    assert estimator.estimate(1).phase == Phase.HEATING
+
+    estimator.handle(at(1200), status(probe_count=1, ambient=False))
+    assert estimator.estimate(1).phase == Phase.HEATING
+    assert estimator.estimate(2) is None
+
+
+def test_device_estimator_kwargs_and_reset():
+    estimator = DeviceEstimator(rate_window=60.0)
+    estimator.handle(at(0), status(probe_count=1, ambient=False))
+    for t in range(0, 40, 10):
+        estimator.handle(at(t), PacketA1Notify([20 + t / 60]))
+    # A 60 s rate window needs 30 s of history, the default needs 150 s
+    assert estimator.estimate(1) is not None
+
+    estimator.reset()
+    assert estimator.estimate(1) is None
+
+
+def test_device_estimator_ignores_other_packets():
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), PacketA7Write(probe=1, time=timedelta(minutes=1)))
+    assert estimator.estimate(1) is None
