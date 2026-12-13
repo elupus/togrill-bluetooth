@@ -48,7 +48,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from .packets import PacketA1Notify
+from .packets import AlarmType, Packet, PacketA0Notify, PacketA1Notify, PacketA8Notify
 
 try:
     import numpy as np
@@ -405,33 +405,60 @@ class TemperatureEstimator:
 
 
 class DeviceEstimator:
-    """Estimate time to target for all probes of a device.
+    """Estimate time to target for all probes of a device, from its packets.
 
-    Fed with whole temperature packets, it keeps one
-    :class:`TemperatureEstimator` per probe. Probes are numbered from 1.
-    Devices with an ambient sensor report it last in the packet, it is then
-    used as the ambient temperature for all probes.
+    Feed every packet received from the device to :meth:`handle`. The layout
+    is taken from :class:`PacketA0Notify`: the number of probes and whether an
+    ambient temperature is reported. Temperatures from :class:`PacketA1Notify`
+    are ignored until that is known. The target of each probe is taken from
+    :class:`PacketA8Notify`, when its alarm is a target temperature.
+
+    Probes are numbered from 1, each with its own :class:`TemperatureEstimator`.
+    Estimates are updated as packets arrive.
     """
 
-    def __init__(self, probe_count: int, has_ambient: bool, **kwargs: Any) -> None:
+    def __init__(self, **kwargs: Any) -> None:
         """Create estimator.
 
-        :param probe_count: Number of probes of the device.
-        :param has_ambient: Device reports an ambient temperature.
         :param kwargs: Passed on to each :class:`TemperatureEstimator`.
         """
-        self._has_ambient = has_ambient
-        self._estimators = {
-            probe: TemperatureEstimator(**kwargs) for probe in range(1, probe_count + 1)
-        }
+        self._kwargs = kwargs
+        self._has_ambient = False
+        self._estimators: dict[int, TemperatureEstimator] = {}
+        self._targets: dict[int, float | None] = {}
+        self._estimates: dict[int, Estimate] = {}
 
     def reset(self) -> None:
-        """Forget all history."""
+        """Forget all temperature history."""
         for estimator in self._estimators.values():
             estimator.reset()
+        self._estimates.clear()
 
-    def add(self, timestamp: datetime, packet: PacketA1Notify) -> None:
-        """Add a temperature packet received at timestamp."""
+    def handle(self, timestamp: datetime, packet: Packet) -> None:
+        """Handle a packet received from the device at timestamp."""
+        if isinstance(packet, PacketA0Notify):
+            self._handle_status(packet)
+        elif isinstance(packet, PacketA1Notify):
+            self._handle_temperatures(timestamp, packet)
+        elif isinstance(packet, PacketA8Notify):
+            self._handle_probe_status(packet)
+
+    def estimate(self, probe: int) -> Estimate:
+        """Return the current estimate of probe, unknown if there is none yet."""
+        return self._estimates.get(probe, _UNKNOWN)
+
+    def _handle_status(self, packet: PacketA0Notify) -> None:
+        self._has_ambient = packet.ambient
+        probes = range(1, packet.probe_count + 1)
+        self._estimators = {
+            probe: self._estimators.get(probe) or TemperatureEstimator(**self._kwargs)
+            for probe in probes
+        }
+        self._estimates = {
+            probe: estimate for probe, estimate in self._estimates.items() if probe in probes
+        }
+
+    def _handle_temperatures(self, timestamp: datetime, packet: PacketA1Notify) -> None:
         probes = packet.temperatures
         ambient = None
         if self._has_ambient and probes:
@@ -439,7 +466,15 @@ class DeviceEstimator:
         for probe, estimator in self._estimators.items():
             temperature = probes[probe - 1] if probe <= len(probes) else None
             estimator.add(timestamp, temperature, ambient)
+            self._update(probe)
 
-    def estimate(self, probe: int, target: float | None) -> Estimate:
-        """Estimate time until probe reaches target, see :meth:`TemperatureEstimator.estimate`."""
-        return self._estimators[probe].estimate(target)
+    def _handle_probe_status(self, packet: PacketA8Notify) -> None:
+        target = None
+        if packet.alarm_type == AlarmType.TEMPERATURE_TARGET:
+            target = packet.temperature_1
+        self._targets[packet.probe] = target
+        if packet.probe in self._estimators:
+            self._update(packet.probe)
+
+    def _update(self, probe: int) -> None:
+        self._estimates[probe] = self._estimators[probe].estimate(self._targets.get(probe))

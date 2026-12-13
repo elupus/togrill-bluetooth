@@ -77,19 +77,20 @@ estimate.rate           # filtered °C/min, None while phase is unknown
 estimate.ambient        # measured or estimated ambient temperature
 ```
 
-To estimate all probes of a device at once, feed whole temperature packets to
-`DeviceEstimator`. It splits off the ambient temperature, when the device has
-one, and keeps an estimator per probe, numbered from 1:
+To estimate all probes of a device, feed every packet received from it to
+`DeviceEstimator`. It learns the number of probes and whether an ambient
+temperature is reported from `PacketA0Notify`, the target of each probe from
+`PacketA8Notify`, and keeps an estimator per probe, numbered from 1:
 
 ```python
 from togrill_bluetooth.estimator import DeviceEstimator
 
-estimator = DeviceEstimator(probe_count=2, has_ambient=True)
+estimator = DeviceEstimator()
 
-# on every PacketA1Notify
-estimator.add(timestamp, packet)
+# on every packet from the device
+estimator.handle(timestamp, packet)
 
-estimate = estimator.estimate(probe=1, target=target)
+estimate = estimator.estimate(probe=1)
 ```
 
 Passing `None` as temperature (probe disconnected) or a long gap between samples
