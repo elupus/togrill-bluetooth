@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -100,7 +100,8 @@ class Estimate:
     """Time left until target is reached, None if it can not be estimated."""
 
     done: datetime | None
-    """Time when target is expected to be reached, None if it can not be estimated."""
+    """Time when target is expected to be reached, or was first reached when
+    done. None if it can not be estimated."""
 
     ambient: float | None
     """Measured, or estimated, ambient temperature (°C)."""
@@ -239,12 +240,14 @@ class TemperatureEstimator:
         self._ambients = TimeBinner(bucket, rate_window)
         self._peak_rate = 0.0
         self._last_timestamp: datetime | None = None
+        self._done_at: datetime | None = None
 
     def reset(self) -> None:
         """Forget all history."""
         self._temperatures.clear()
         self._ambients.clear()
         self._peak_rate = 0.0
+        self._done_at = None
 
     def add(
         self,
@@ -324,7 +327,18 @@ class TemperatureEstimator:
 
         Returns None when there is no current temperature, and an estimate in
         the :attr:`Phase.COLLECTING` phase while there is too little history.
+        Once done, the done time stays at when the target was first reached,
+        until the temperature falls below the target or the history resets.
         """
+        estimate = self._estimate(target)
+        if estimate is None or estimate.phase != Phase.DONE:
+            self._done_at = None
+            return estimate
+        if self._done_at is None:
+            self._done_at = estimate.done
+        return replace(estimate, done=self._done_at)
+
+    def _estimate(self, target: float | None) -> Estimate | None:
         if not self._temperatures:
             return None
         if len(self._temperatures) < 2:
