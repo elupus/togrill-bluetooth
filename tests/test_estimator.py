@@ -511,3 +511,42 @@ def test_device_estimator_ignores_other_packets():
     estimator = DeviceEstimator()
     estimator.handle(at(0), PacketA7Write(probe=1, time=timedelta(minutes=1)))
     assert estimator.estimate(1) is None
+
+
+def test_done_time_is_kept():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1800)))
+    first = estimator.estimate(45.0)
+    assert first.phase == Phase.DONE
+    assert first.remaining == timedelta(0)
+
+    feed(estimator, ((t, 20 + t / 60) for t in range(1800, 2400)))
+    later = estimator.estimate(45.0)
+    assert later.phase == Phase.DONE
+    assert later.done == first.done
+
+
+def test_done_time_restarts_below_target():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1800)))
+    first = estimator.estimate(45.0)
+    assert first.phase == Phase.DONE
+
+    # Target raised above the current temperature
+    assert estimator.estimate(60.0).phase != Phase.DONE
+    feed(estimator, ((t, 20 + t / 60) for t in range(1800, 2400)))
+    later = estimator.estimate(45.0)
+    assert later.phase == Phase.DONE
+    assert later.done == at(2399)
+
+
+def test_done_time_restarts_after_reset():
+    estimator = TemperatureEstimator()
+    feed(estimator, ((t, 20 + t / 60) for t in range(0, 1800)))
+    assert estimator.estimate(45.0).phase == Phase.DONE
+
+    estimator.add(at(1800), None)
+    estimator.add(at(1801), 55.0)
+    estimate = estimator.estimate(45.0)
+    assert estimate.phase == Phase.DONE
+    assert estimate.done == at(1801)
