@@ -40,6 +40,19 @@ def from_nullable_enum(data: bytes, enum: type[IntEnum], null: int) -> int | Non
         return value
 
 
+def from_signed_temperature(data: bytes) -> float | None:
+    """Decode a temperature in 0.1 °C with a sign bit, None for special values.
+
+    0xFFFF is no value, 0x8000 is below range, 0xEFFF and 0xF000 are errors.
+    """
+    value = int.from_bytes(data, "big")
+    if value in (0xFFFF, 0xF000, 0xEFFF, 0x8000):
+        return None
+    if value & 0x8000:
+        return -(value & 0x7FFF) / 10
+    return value / 10
+
+
 def to_nullable(data: int | None, length: int, null: int) -> bytes:
     if data is None:
         return null.to_bytes(length, "big")
@@ -207,17 +220,8 @@ class PacketA1Notify(PacketNotify):
             raise DecodeError("Failed to parse packet")
 
         temperatures = [
-            int.from_bytes(data[index : index + 2], "big") for index in range(1, len(data), 2)
+            from_signed_temperature(data[index : index + 2]) for index in range(1, len(data), 2)
         ]
-
-        def convert(value: int) -> float | None:
-            if value == 65535:
-                return None
-            if value > 32768:
-                return (value - 32768) / 10
-            return value / 10
-
-        temperatures = [convert(temperature) for temperature in temperatures]
 
         return cls(temperatures=temperatures)
 
@@ -563,6 +567,64 @@ class PacketA8Notify(PacketNotify):
                 *seconds.to_bytes(2, "big"),
             ]
         )
+
+
+@dataclass
+class WirelessProbe:
+    """Reading from one wireless probe."""
+
+    probe: int
+    temperature: float | None
+    """Food temperature (°C)."""
+
+    ambient: float | None
+    """Ambient temperature at the end of the probe (°C), None when below range."""
+
+    battery: int | None
+    """Probe battery level (%)."""
+
+    chip_temperature: int | None
+    """Temperature of the probe electronics (°C, whole degrees)."""
+
+
+@dataclass
+class PacketACNotify(PacketNotify):
+    """Readings from wireless probes, sent every second.
+
+    One record per probe of probe number, food temperature, ambient
+    temperature (both 0.1 °C with a sign bit) and battery (%), followed by one
+    byte per probe with the temperature of its electronics (°C). A
+    disconnected probe has all its values 0xFF.
+    """
+
+    type: ClassVar[int] = 0xAC
+    probes: list[WirelessProbe]
+
+    @classmethod
+    def decode(cls, data: bytes) -> Self:
+        if len(data) < 1:
+            raise DecodeError("Packet too short")
+        if data[0] != cls.type:
+            raise DecodeError("Failed to parse type")
+        count, remainder = divmod(len(data) - 1, 7)
+        if remainder:
+            raise DecodeError("Invalid packet length")
+
+        chips = data[1 + 6 * count :]
+        probes = []
+        for index in range(count):
+            record = data[1 + 6 * index : 7 + 6 * index]
+            chip = chips[index]
+            probes.append(
+                WirelessProbe(
+                    probe=record[0],
+                    temperature=from_signed_temperature(record[1:3]),
+                    ambient=from_signed_temperature(record[3:5]),
+                    battery=from_nullable(record[5:6], 0xFF),
+                    chip_temperature=chip if chip not in (0x00, 0xFF) else None,
+                )
+            )
+        return cls(probes=probes)
 
 
 @dataclass

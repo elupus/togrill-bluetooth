@@ -15,9 +15,11 @@ from togrill_bluetooth.packets import (
     PacketA300Write,
     PacketA301Write,
     PacketA303Write,
+    PacketACNotify,
     PacketNotify,
     PacketUnknown,
     Taste,
+    WirelessProbe,
 )
 
 
@@ -44,6 +46,10 @@ from togrill_bluetooth.packets import (
         (
             "a1 ffff ffff ffff ffff ffff ffff 01b5",
             PacketA1Notify(temperatures=[None, None, None, None, None, None, 43.7]),
+        ),
+        (
+            "a1 8032 8000 efff f000 0000",
+            PacketA1Notify(temperatures=[-5.0, None, None, None, 0.0]),
         ),
         (
             "a8 01 00 03 e8 ff ff 00 05 00 00 00 00",
@@ -130,3 +136,67 @@ def test_roundtrip_packet(packet: Packet, raw: str):
     packet_bytes = packet.encode()
     assert packet_bytes == raw_bytes
     assert packet == packet.decode(raw_bytes)
+
+
+@pytest.mark.parametrize(
+    "data,probes",
+    [
+        pytest.param(
+            "ac0100f88000620200fa800064191a",
+            [
+                WirelessProbe(
+                    probe=1, temperature=24.8, ambient=None, battery=98, chip_temperature=25
+                ),
+                WirelessProbe(
+                    probe=2, temperature=25.0, ambient=None, battery=100, chip_temperature=26
+                ),
+            ],
+            id="ambient_below_range",
+        ),
+        pytest.param(
+            "ac01ffffffffff0200fa800064ff1a",
+            [
+                WirelessProbe(
+                    probe=1, temperature=None, ambient=None, battery=None, chip_temperature=None
+                ),
+                WirelessProbe(
+                    probe=2, temperature=25.0, ambient=None, battery=100, chip_temperature=26
+                ),
+            ],
+            id="probe_disconnected",
+        ),
+        pytest.param(
+            "ac0101f404e2630280328015641e00",
+            [
+                WirelessProbe(
+                    probe=1, temperature=50.0, ambient=125.0, battery=99, chip_temperature=30
+                ),
+                WirelessProbe(
+                    probe=2, temperature=-5.0, ambient=-2.1, battery=100, chip_temperature=None
+                ),
+            ],
+            id="ambient_and_negative",
+        ),
+        pytest.param(
+            "ac01f000efff630200fa000064ff1a",
+            [
+                WirelessProbe(
+                    probe=1, temperature=None, ambient=None, battery=99, chip_temperature=None
+                ),
+                WirelessProbe(
+                    probe=2, temperature=25.0, ambient=0.0, battery=100, chip_temperature=26
+                ),
+            ],
+            id="error_values",
+        ),
+        pytest.param("ac", [], id="no_probes"),
+    ],
+)
+def test_packet_ac_decode(data: str, probes: list[WirelessProbe]):
+    assert PacketNotify.decode(bytes.fromhex(data)) == PacketACNotify(probes=probes)
+
+
+@pytest.mark.parametrize("data", ["ac0100f88000620200fa800064", "ac0100f8800062"])
+def test_packet_ac_invalid_length(data: str):
+    with pytest.raises(ExceptionGroup):
+        PacketNotify.decode(bytes.fromhex(data))
