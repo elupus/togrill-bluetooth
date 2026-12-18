@@ -10,6 +10,8 @@ from togrill_bluetooth.packets import (
     PacketA1Notify,
     PacketA7Write,
     PacketA8Notify,
+    PacketACNotify,
+    WirelessProbe,
 )
 
 np = pytest.importorskip("numpy")
@@ -511,6 +513,55 @@ def test_device_estimator_ignores_other_packets():
     estimator = DeviceEstimator()
     estimator.handle(at(0), PacketA7Write(probe=1, time=timedelta(minutes=1)))
     assert estimator.estimate(1) is None
+
+
+def wireless(probe: int, temperature: float | None, ambient: float | None) -> WirelessProbe:
+    connected = temperature is not None
+    return WirelessProbe(
+        probe=probe,
+        temperature=temperature,
+        ambient=ambient,
+        battery=100 if connected else None,
+        chip_temperature=30 if connected else None,
+    )
+
+
+def test_device_estimator_wireless_probes():
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=2, ambient=False))
+    estimator.handle(at(0), target(1, 50.0))
+    for t in range(0, 1200, 1):
+        estimator.handle(
+            at(t),
+            PacketACNotify(
+                probes=[wireless(1, round(20 + t / 60, 1), 125), wireless(2, None, None)]
+            ),
+        )
+
+    estimate = estimator.estimate(1)
+    assert estimate.phase == Phase.HEATING
+    assert estimate.ambient == pytest.approx(125.0)
+    assert estimate.remaining is not None
+    assert estimator.estimate(2) is None
+
+
+def test_device_estimator_wireless_probe_disconnect():
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=1, ambient=False))
+    for t in range(0, 300, 1):
+        estimator.handle(at(t), PacketACNotify(probes=[wireless(1, 20 + t / 60, 25)]))
+    assert estimator.estimate(1).phase != Phase.COLLECTING
+
+    estimator.handle(at(300), PacketACNotify(probes=[wireless(1, None, None)]))
+    assert estimator.estimate(1) is None
+
+
+def test_device_estimator_wireless_unknown_probe():
+    estimator = DeviceEstimator()
+    estimator.handle(at(0), status(probe_count=1, ambient=False))
+    estimator.handle(at(0), PacketACNotify(probes=[wireless(3, 20.0, 25)]))
+    assert estimator.estimate(1) is None
+    assert estimator.estimate(3) is None
 
 
 def test_done_time_is_kept():

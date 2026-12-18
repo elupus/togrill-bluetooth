@@ -48,7 +48,14 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from .packets import AlarmType, Packet, PacketA0Notify, PacketA1Notify, PacketA8Notify
+from .packets import (
+    AlarmType,
+    Packet,
+    PacketA0Notify,
+    PacketA1Notify,
+    PacketA8Notify,
+    PacketACNotify,
+)
 
 try:
     import numpy as np
@@ -438,7 +445,8 @@ class DeviceEstimator:
 
     Feed every packet received from the device to :meth:`handle`. The layout
     is taken from :class:`PacketA0Notify`: the number of probes and whether an
-    ambient temperature is reported. Temperatures from :class:`PacketA1Notify`
+    ambient temperature is reported. Temperatures from :class:`PacketA1Notify`,
+    or from :class:`PacketACNotify` with the ambient of each wireless probe,
     are ignored until that is known. The target of each probe is taken from
     :class:`PacketA8Notify`, when its alarm is a target temperature.
 
@@ -471,6 +479,8 @@ class DeviceEstimator:
             self._handle_temperatures(timestamp, packet)
         elif isinstance(packet, PacketA8Notify):
             self._handle_probe_status(packet)
+        elif isinstance(packet, PacketACNotify):
+            self._handle_wireless_probes(timestamp, packet)
 
     def estimate(self, probe: int) -> Estimate | None:
         """Return the current estimate of probe, None if there is none yet."""
@@ -496,6 +506,13 @@ class DeviceEstimator:
             temperature = probes[probe - 1] if probe <= len(probes) else None
             estimator.add(timestamp, temperature, ambient)
             self._update(probe)
+
+    def _handle_wireless_probes(self, timestamp: datetime, packet: PacketACNotify) -> None:
+        for reading in packet.probes:
+            if (estimator := self._estimators.get(reading.probe)) is None:
+                continue
+            estimator.add(timestamp, reading.temperature, reading.ambient)
+            self._update(reading.probe)
 
     def _handle_probe_status(self, packet: PacketA8Notify) -> None:
         target = None
