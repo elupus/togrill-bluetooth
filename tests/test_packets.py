@@ -189,14 +189,51 @@ def test_roundtrip_packet(packet: Packet, raw: str):
             ],
             id="error_values",
         ),
-        pytest.param("ac", [], id="no_probes"),
     ],
 )
 def test_packet_ac_decode(data: str, probes: list[WirelessProbe]):
     assert PacketNotify.decode(bytes.fromhex(data)) == PacketACNotify(probes=probes)
 
 
-@pytest.mark.parametrize("data", ["ac0100f88000620200fa800064", "ac0100f8800062"])
+@pytest.mark.parametrize(
+    "data",
+    [
+        "ac",
+        "ac0100f8800062",
+        "ac0100f88000620200fa800064",
+        "ac0100f88000620200fa8000640300fa800064191a1b",
+    ],
+)
 def test_packet_ac_invalid_length(data: str):
     with pytest.raises(ExceptionGroup):
         PacketNotify.decode(bytes.fromhex(data))
+
+
+ACCU_PRO = "ac0100f880006219020100800064ff"
+
+
+def test_packet_ac_accu_pro():
+    assert PacketNotify.decode(bytes.fromhex(ACCU_PRO), "ACCU-PRO") == PacketACNotify(
+        probes=[
+            WirelessProbe(probe=1, temperature=24.8, ambient=None, battery=98, chip_temperature=25),
+            WirelessProbe(
+                probe=2, temperature=25.6, ambient=None, battery=100, chip_temperature=None
+            ),
+        ]
+    )
+
+
+@pytest.mark.parametrize("model", [None, "WP03B"])
+def test_packet_ac_accu_pro_layout_only_for_accu_pro(model: str | None):
+    packet = PacketNotify.decode(bytes.fromhex(ACCU_PRO), model)
+    assert packet.probes[1].probe == 0x19
+
+
+def test_packet_ac_accu_pro_invalid_length():
+    with pytest.raises(ExceptionGroup):
+        PacketNotify.decode(bytes.fromhex("ac0100f8800062"), "ACCU-PRO")
+
+
+def test_packet_model_falls_back_to_common_layout():
+    packet = PacketNotify.decode(bytes.fromhex("a1 00f8 ffff".replace(" ", "")), "ACCU-PRO")
+    assert packet == PacketA1Notify(temperatures=[24.8, None])

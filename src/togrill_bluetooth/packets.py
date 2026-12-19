@@ -110,18 +110,28 @@ class PacketNotify(Packet):
             _PACKET_REGISTRY.setdefault(packet_type, []).append(cls)
 
     @classmethod
-    def decode(cls, data: bytes) -> PacketNotify:
+    def decode(cls, data: bytes, model: str | None = None) -> PacketNotify:
+        """Decode a notification.
+
+        :param model: Advertised name of the device, which selects the layout
+            of packets that differ between models.
+        """
         if len(data) < 1:
             raise DecodeError("Failed to parse packet")
         exceptions = []
         for registered_cls in _PACKET_REGISTRY.get(data[0], []):
             try:
-                return registered_cls.decode(data)
+                return registered_cls.decode_model(data, model)
             except DecodeError as exc:
                 exceptions.append(exc)
         if exceptions:
             raise ExceptionGroup(f"Fail to decode {data}", exceptions)
         return PacketUnknown(data[0], data[1:])
+
+    @classmethod
+    def decode_model(cls, data: bytes, model: str | None) -> PacketNotify:
+        """Decode data from a device model, for packets whose layout depends on it."""
+        return cls.decode(data)
 
     @classmethod
     def request(cls) -> bytes:
@@ -586,15 +596,39 @@ class WirelessProbe:
     chip_temperature: int | None
     """Temperature of the probe electronics (°C, whole degrees)."""
 
+    @classmethod
+    def decode(
+        cls, probe: int, temperature: bytes, ambient: bytes, battery: int, chip: int
+    ) -> Self:
+        """Decode the raw fields of one probe."""
+        return cls(
+            probe=probe,
+            temperature=from_signed_temperature(temperature),
+            ambient=from_signed_temperature(ambient),
+            battery=battery if battery != 0xFF else None,
+            chip_temperature=chip if chip not in (0x00, 0xFF) else None,
+        )
+
 
 @dataclass
 class PacketACNotify(PacketNotify):
-    """Readings from wireless probes, sent every second.
+    """Readings from two wireless probes, sent every second.
 
-    One record per probe of probe number, food temperature, ambient
+    For each probe a record of probe number, food temperature, ambient
     temperature (both 0.1 °C with a sign bit) and battery (%), followed by one
     byte per probe with the temperature of its electronics (°C). A
     disconnected probe has all its values 0xFF.
+
+    This is the layout of most bases, verified on a WP03B. The packet does not
+    say which layout it uses, so it is selected by the advertised device name:
+
+    - ``ACCU-PRO`` places the electronics temperature at the end of each
+      record. It has the same length as this layout, so it is only decoded
+      right when the model is given.
+    - ``Mono-01`` uses this layout, but a probe numbered 0 measures the
+      ambient: its food temperature is the ambient of the other probes.
+
+    The packet always holds two probes, so other lengths are rejected.
     """
 
     type: ClassVar[int] = 0xAC
@@ -602,28 +636,51 @@ class PacketACNotify(PacketNotify):
 
     @classmethod
     def decode(cls, data: bytes) -> Self:
+        return cls.decode_model(data, None)
+
+    @classmethod
+    def decode_model(cls, data: bytes, model: str | None) -> Self:
         if len(data) < 1:
             raise DecodeError("Packet too short")
         if data[0] != cls.type:
             raise DecodeError("Failed to parse type")
-        count, remainder = divmod(len(data) - 1, 7)
-        if remainder:
+        if len(data) != 15:
             raise DecodeError("Invalid packet length")
 
-        chips = data[1 + 6 * count :]
-        probes = []
-        for index in range(count):
-            record = data[1 + 6 * index : 7 + 6 * index]
-            chip = chips[index]
-            probes.append(
-                WirelessProbe(
-                    probe=record[0],
-                    temperature=from_signed_temperature(record[1:3]),
-                    ambient=from_signed_temperature(record[3:5]),
-                    battery=from_nullable(record[5:6], 0xFF),
-                    chip_temperature=chip if chip not in (0x00, 0xFF) else None,
-                )
-            )
+        if model == "ACCU-PRO":
+            probes = [
+                WirelessProbe.decode(
+                    probe=data[1],
+                    temperature=data[2:4],
+                    ambient=data[4:6],
+                    battery=data[6],
+                    chip=data[7],
+                ),
+                WirelessProbe.decode(
+                    probe=data[8],
+                    temperature=data[9:11],
+                    ambient=data[11:13],
+                    battery=data[13],
+                    chip=data[14],
+                ),
+            ]
+        else:
+            probes = [
+                WirelessProbe.decode(
+                    probe=data[1],
+                    temperature=data[2:4],
+                    ambient=data[4:6],
+                    battery=data[6],
+                    chip=data[13],
+                ),
+                WirelessProbe.decode(
+                    probe=data[7],
+                    temperature=data[8:10],
+                    ambient=data[10:12],
+                    battery=data[12],
+                    chip=data[14],
+                ),
+            ]
         return cls(probes=probes)
 
 
