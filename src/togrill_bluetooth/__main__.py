@@ -61,8 +61,9 @@ async def scan():
 @cli.group(chain=True)
 @click.argument("address")
 @click.option("--code", default="")
+@click.option("--model", default=None, help="Advertised name, for model specific packets.")
 @click.pass_context
-async def connect(ctx: click.Context, address: str, code: str):
+async def connect(ctx: click.Context, address: str, code: str, model: str | None):
     click.echo(f"Connecting to: {address} ...", nl=False)
     client = await ctx.with_async_resource(BleakClient(address, timeout=20))
     ctx.obj = client
@@ -71,7 +72,7 @@ async def connect(ctx: click.Context, address: str, code: str):
     def notify_data(char_specifier: BleakGATTCharacteristic, data: bytearray):
         try:
             packet_data = NotifyCharacteristic.decode(data)
-            packet = PacketNotify.decode(packet_data)
+            packet = PacketNotify.decode(packet_data, model)
             click.echo(f"Notify: {packet}")
         except DecodeError as exc:
             click.echo(f"Failed to decode: {data.hex()} with error {exc}")

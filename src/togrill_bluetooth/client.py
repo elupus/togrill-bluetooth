@@ -22,9 +22,14 @@ _PacketNotifyType = TypeVar("_PacketNotifyType", bound=PacketNotify)
 
 class Client:
     def __init__(
-        self, client: BleakClient, notify_callback: Callable[[Packet], None] | None
+        self,
+        client: BleakClient,
+        notify_callback: Callable[[Packet], None] | None,
+        model: str | None = None,
     ) -> None:
         self.bleak_client = client
+        self.model = model
+        """Advertised name of the device, which selects some packet layouts."""
         self._notify_callbacks = []
         if notify_callback:
             self._notify_callbacks.append(notify_callback)
@@ -41,7 +46,7 @@ class Client:
         def notify_data(char_specifier: BleakGATTCharacteristic, data: bytearray):
             try:
                 packet_data = NotifyCharacteristic.decode(data)
-                packet = PacketNotify.decode(packet_data)
+                packet = PacketNotify.decode(packet_data, self.model)
                 _LOGGER.debug("Notify: %s", packet)
             except DecodeError as exc:
                 _LOGGER.error("Failed to decode: %s with error %s", data, exc)
@@ -67,7 +72,7 @@ class Client:
             disconnected_callback=_disconnected_callback,
         )
         try:
-            client = Client(bleak_client, notify_callback)
+            client = Client(bleak_client, notify_callback, device.name)
             await client._start_notify()
         except Exception:
             await bleak_client.disconnect()
