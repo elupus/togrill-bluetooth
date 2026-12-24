@@ -8,6 +8,8 @@ from togrill_bluetooth.packets import (
     Packet,
     PacketA0Notify,
     PacketA1Notify,
+    PacketA5Notify,
+    PacketA5NotifyAck,
     PacketA5Write,
     PacketA6Write,
     PacketA7Write,
@@ -78,6 +80,14 @@ from togrill_bluetooth.packets import (
                 grill_type=GrillType.TURKEY,
                 taste=Taste.MEDIUM_WELL,
             ),
+        ),
+        (
+            "a5 01 05",
+            PacketA5Notify(probe=1, message=PacketA5Notify.Message.PROBE_ALARM),
+        ),
+        (
+            "a5 01",
+            PacketA5NotifyAck(data=1),
         ),
         (
             "00ffffffffffffffffffffffffffff",
