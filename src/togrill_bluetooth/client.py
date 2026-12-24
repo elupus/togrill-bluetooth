@@ -99,7 +99,8 @@ class Client:
         :param timeout: Seconds to wait for the response, or None to wait forever.
         :raises TimeoutError: The device did not respond in time, for example
             because the connection was lost. A response that still arrives
-            later can then complete another call, so connect again to be sure.
+            later can then complete another write of the same packet type, so
+            connect again to be sure.
         """
         result_future = Future[PacketNotify]()
 
@@ -107,7 +108,7 @@ class Client:
             if not isinstance(packet_notify, PacketNotify):
                 return
 
-            if packet.type != packet.type:
+            if packet_notify.type != packet.type:
                 return
 
             if result_future.cancelled() or result_future.done():
@@ -138,7 +139,8 @@ class Client:
         :param timeout: Seconds to wait for the packet, or None to wait forever.
         :raises TimeoutError: The device did not respond in time, for example
             because the connection was lost. A packet that still arrives
-            later can then complete another call, so connect again to be sure.
+            later can then complete another read of the same packet type, so
+            connect again to be sure.
         """
         result = Future[packet_type]()
 
