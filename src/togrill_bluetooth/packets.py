@@ -418,6 +418,22 @@ class PacketA5Write(PacketWrite):
 
 
 @dataclass
+class PacketA5NotifyAck(PacketNotifyAck):
+    """Acknowledge of a PacketA5Write.
+
+    Observed as ``A5 01``, one byte shorter than the status in PacketA5Notify.
+    """
+
+    type: ClassVar[int] = 0xA5
+
+    @classmethod
+    def decode(cls, data: bytes) -> Self:
+        if len(data) != 2:
+            raise DecodeError("Not an acknowledge")
+        return cls(data=data[1])
+
+
+@dataclass
 class PacketA6Write(PacketWrite):
     """Set alarm behaviour."""
 
