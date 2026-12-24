@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from asyncio import Future
 from collections.abc import Callable
@@ -18,6 +19,9 @@ from .services import NotifyCharacteristic, WriteCharacteristic
 _LOGGER = logging.getLogger(__name__)
 
 _PacketNotifyType = TypeVar("_PacketNotifyType", bound=PacketNotify)
+
+DEFAULT_TIMEOUT = 10.0
+"""Seconds that a write or read waits for the device to respond."""
 
 
 class Client:
@@ -87,7 +91,15 @@ class Client:
             MainService.write.uuid, WriteCharacteristic.encode(packet.request()), False
         )
 
-    async def write(self, packet: PacketWrite) -> PacketNotify:
+    async def write(
+        self, packet: PacketWrite, timeout: float | None = DEFAULT_TIMEOUT
+    ) -> PacketNotify:
+        """Write a packet and return the response of the device.
+
+        :param timeout: Seconds to wait for the response, or None to wait forever.
+        :raises TimeoutError: The device did not respond in time, for example
+            because the connection was lost.
+        """
         result_future = Future[PacketNotify]()
 
         def _callback(packet_notify: Packet):
@@ -109,14 +121,23 @@ class Client:
 
         self._notify_callbacks.append(_callback)
         try:
-            await self.bleak_client.write_gatt_char(
-                MainService.write.uuid, WriteCharacteristic.encode(packet.encode()), False
-            )
-            return await result_future
+            async with asyncio.timeout(timeout):
+                await self.bleak_client.write_gatt_char(
+                    MainService.write.uuid, WriteCharacteristic.encode(packet.encode()), False
+                )
+                return await result_future
         finally:
             self._notify_callbacks.remove(_callback)
 
-    async def read(self, packet_type: type[_PacketNotifyType]) -> _PacketNotifyType:
+    async def read(
+        self, packet_type: type[_PacketNotifyType], timeout: float | None = DEFAULT_TIMEOUT
+    ) -> _PacketNotifyType:
+        """Request a packet and return it.
+
+        :param timeout: Seconds to wait for the packet, or None to wait forever.
+        :raises TimeoutError: The device did not respond in time, for example
+            because the connection was lost.
+        """
         result = Future[packet_type]()
 
         def _callback(packet: Packet):
@@ -126,7 +147,8 @@ class Client:
 
         self._notify_callbacks.append(_callback)
         try:
-            await self.request(packet_type)
-            return await result
+            async with asyncio.timeout(timeout):
+                await self.request(packet_type)
+                return await result
         finally:
             self._notify_callbacks.remove(_callback)
