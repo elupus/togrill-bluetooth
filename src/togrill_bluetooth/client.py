@@ -98,7 +98,8 @@ class Client:
 
         :param timeout: Seconds to wait for the response, or None to wait forever.
         :raises TimeoutError: The device did not respond in time, for example
-            because the connection was lost.
+            because the connection was lost. A response that still arrives
+            later can then complete another call, so connect again to be sure.
         """
         result_future = Future[PacketNotify]()
 
@@ -136,7 +137,8 @@ class Client:
 
         :param timeout: Seconds to wait for the packet, or None to wait forever.
         :raises TimeoutError: The device did not respond in time, for example
-            because the connection was lost.
+            because the connection was lost. A packet that still arrives
+            later can then complete another call, so connect again to be sure.
         """
         result = Future[packet_type]()
 

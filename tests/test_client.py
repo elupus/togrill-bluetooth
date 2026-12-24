@@ -47,6 +47,17 @@ def test_client_write():
     asyncio.run(_test())
 
 
+def test_client_write_without_timeout():
+    async def _test():
+        client = Client(Mock(spec_set=BleakClient), None)
+        response = PacketA8Notify(probe=1, alarm_type=None)
+        _respond_with(client, response)
+
+        assert await client.write(PacketA8Write(probe=1), timeout=None) is response
+
+    asyncio.run(_test())
+
+
 def test_client_write_no_response():
     """A device that never answers must not block the caller forever."""
 
