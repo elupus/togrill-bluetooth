@@ -114,11 +114,6 @@ class Client:
             if result_future.cancelled() or result_future.done():
                 return
 
-            if isinstance(packet_notify, PacketNotifyAck):
-                if packet_notify.data == 0:
-                    result_future.set_exception(WriteFailed("Failed to write data"))
-                    return
-
             result_future.set_result(packet_notify)
 
         self._notify_callbacks.append(_callback)
@@ -127,9 +122,14 @@ class Client:
                 await self.bleak_client.write_gatt_char(
                     MainService.write.uuid, WriteCharacteristic.encode(packet.encode()), False
                 )
-                return await result_future
+                response = await result_future
         finally:
             self._notify_callbacks.remove(_callback)
+
+        # Raised here and not set on the future, because a cancelled write never retrieves it
+        if isinstance(response, PacketNotifyAck) and response.data == 0:
+            raise WriteFailed("Failed to write data")
+        return response
 
     async def read(
         self, packet_type: type[_PacketNotifyType], timeout: float | None = DEFAULT_TIMEOUT
