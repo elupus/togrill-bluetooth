@@ -126,7 +126,6 @@ class Client:
         finally:
             self._notify_callbacks.remove(_callback)
 
-        # Raised here and not set on the future, because a cancelled write never retrieves it
         if isinstance(response, PacketNotifyAck) and response.data == 0:
             raise WriteFailed("Failed to write data")
         return response
